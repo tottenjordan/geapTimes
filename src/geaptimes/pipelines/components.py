@@ -126,13 +126,20 @@ def build_components(image: str) -> PipelineComponents:  # noqa: PLR0915, C901 -
         infer: dsl.Input[dsl.Dataset],
         predictions: dsl.Output[dsl.Dataset],
     ) -> None:
+        import json
+
         from geaptimes.pipelines import steps
         from geaptimes.schemas import ExperimentConfig
 
         _ = infer  # lineage + ordering edge from build_tables; table names come from config
         cfg = ExperimentConfig.model_validate_json(config_json)
-        frame = steps.infer_backend_step(cfg, model_name, model_reference)
-        frame.to_parquet(predictions.path, index=False)
+        result = steps.infer_backend_step(cfg, model_name, model_reference)
+        result.predictions.to_parquet(predictions.path, index=False)
+        # Forward AutoML's built-in Vertex ModelEvaluation (incl. RMSLE) on the artifact metadata so
+        # score_and_track/render_report can surface it in the same run without a second model fetch.
+        vertex_eval = result.metadata.get("vertex_model_evaluation")
+        if vertex_eval:
+            predictions.metadata["vertex_model_evaluation"] = json.dumps(vertex_eval)
 
     @dsl.component(base_image=image)
     def score_and_track(
@@ -153,7 +160,13 @@ def build_components(image: str) -> PipelineComponents:  # noqa: PLR0915, C901 -
 
         cfg = ExperimentConfig.model_validate_json(config_json)
         frame = pd.read_parquet(predictions.path)
-        result = steps.score_and_track_step(cfg, model_name, frame, tracker=ExperimentTracker(cfg))
+        # AutoML forwards its internal-split eval on the predictions artifact metadata; log it into
+        # this backend's run (namespaced, never ranked). Absent for every other backend.
+        raw_eval = predictions.metadata.get("vertex_model_evaluation")
+        vertex_eval = json.loads(raw_eval) if raw_eval else None
+        result = steps.score_and_track_step(
+            cfg, model_name, frame, tracker=ExperimentTracker(cfg), vertex_eval=vertex_eval
+        )
         scores = result.record.metrics
         # The standardized suite (Stage 5): point error + sMAPE + quantile loss, computed once by
         # the shared scorer and surfaced uniformly for every backend. These four are the ranking
@@ -188,6 +201,7 @@ def build_components(image: str) -> PipelineComponents:  # noqa: PLR0915, C901 -
         predictions: dsl.Input[dsl.Dataset],
         report_html: dsl.Output[dsl.HTML],
     ) -> None:
+        import json
         from pathlib import Path
 
         import pandas as pd
@@ -200,7 +214,11 @@ def build_components(image: str) -> PipelineComponents:  # noqa: PLR0915, C901 -
         # inlined) that renders in the Vertex Pipelines UI.
         cfg = ExperimentConfig.model_validate_json(config_json)
         frame = pd.read_parquet(predictions.path)
-        html = steps.render_report_step(cfg, model_name, frame)
+        # AutoML's internal-split eval (if any) travels on the predictions artifact metadata; label
+        # it in the report title so it is never mistaken for the shared holdout ranking.
+        raw_eval = predictions.metadata.get("vertex_model_evaluation")
+        vertex_eval = json.loads(raw_eval) if raw_eval else None
+        html = steps.render_report_step(cfg, model_name, frame, vertex_eval=vertex_eval)
         Path(report_html.path).write_text(html, encoding="utf-8")
 
     @dsl.component(base_image=image)

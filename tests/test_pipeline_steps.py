@@ -260,13 +260,17 @@ def test_train_backend_step_fits_and_returns_reference() -> None:
 def test_infer_backend_step_attaches_reference_and_predicts() -> None:
     cfg = _cfg()
     fake = _FakeForecaster(cfg.models[1], cfg, _predictions_frame())
-    frame = steps.infer_backend_step(cfg, "bqml_arima_xreg", "ref-bqml_arima_xreg", forecaster=fake)
+    result = steps.infer_backend_step(
+        cfg, "bqml_arima_xreg", "ref-bqml_arima_xreg", forecaster=fake
+    )
     # attach_model is called with the reference (so a failed infer re-uses the trained model), and
     # the trained model is NOT re-fit in the infer pod.
     assert fake.attached == "ref-bqml_arima_xreg"
     assert fake.fitted is False
-    assert list(frame.columns) == PREDICTION_COLUMNS
-    assert len(frame) == HORIZON
+    # Returns the full ForecastResult (predictions + backend metadata) so AutoML's Vertex eval can
+    # ride along on the predictions artifact for the scorer.
+    assert list(result.predictions.columns) == PREDICTION_COLUMNS
+    assert len(result.predictions) == HORIZON
 
 
 # -- serving steps via a fake aiplatform ----------------------------------------------------------
@@ -632,6 +636,28 @@ def test_score_and_track_step_skips_per_horizon_curve_without_tensorboard() -> N
     assert aip.time_series == []
 
 
+def test_score_and_track_step_logs_vertex_eval_namespaced() -> None:
+    cfg = _cfg()
+    aip = _TrackingAip()
+    tracker = ExperimentTracker(cfg, aiplatform=aip, artifact_sink=lambda _uri, _text: None)
+    out = steps.score_and_track_step(
+        cfg,
+        "automl",
+        _predictions_frame(),
+        actuals_loader=lambda _c: _actuals_frame(),
+        tracker=tracker,
+        now=lambda: datetime(2018, 3, 18, 12, 0, 0),  # noqa: DTZ001 - fixed clock for test
+        vertex_eval={"mae": 1.5, "rmse": 2.0, "rmsle": 0.3},
+    )
+    # The internal-split cross-check is logged under a vertex_eval_* namespace (never colliding with
+    # the holdout mae/rmse) and stashed on the record -- but never enters the ranking metrics.
+    logged = {k: v for m in aip.metrics for k, v in m.items()}
+    assert logged["vertex_eval_rmsle"] == 0.3
+    assert "vertex_eval_mae" in logged
+    assert out.record.metadata["vertex_model_evaluation"]["rmsle"] == 0.3
+    assert "vertex_eval_mae" not in out.record.metrics  # ranking metrics stay clean
+
+
 # -- render report --------------------------------------------------------------------------------
 def test_render_report_step_builds_self_contained_html() -> None:
     cfg = _cfg()
@@ -646,6 +672,20 @@ def test_render_report_step_builds_self_contained_html() -> None:
     assert "bqml_arima_xreg" in html
     assert html.count('class="plotly-graph-div"') == 2  # fan chart + residual diagnostics
     assert 'src="https://cdn.plot.ly' not in html
+
+
+def test_render_report_step_annotates_vertex_eval_as_internal_split() -> None:
+    cfg = _cfg()
+    html = steps.render_report_step(
+        cfg,
+        "automl",
+        _predictions_frame(),
+        actuals_loader=lambda _c: _actuals_frame(),
+        vertex_eval={"mae": 1.5, "rmse": 2.0, "rmsle": 0.3},
+    )
+    # The annotation is clearly labelled as Vertex's own internal split, not the shared holdout.
+    assert "internal-split" in html
+    assert "RMSLE=0.30" in html
 
 
 # -- compare --------------------------------------------------------------------------------------

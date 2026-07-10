@@ -55,7 +55,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import pandas as pd
 
     from geaptimes.experiment.tracking import ExperimentTracker
-    from geaptimes.models.base import Forecaster
+    from geaptimes.models.base import Forecaster, ForecastResult
     from geaptimes.schemas import ExperimentConfig
 
 logger = get_logger(__name__)
@@ -313,18 +313,22 @@ def infer_backend_step(
     model_reference: str,
     *,
     forecaster: "Forecaster | None" = None,
-) -> "pd.DataFrame":
+) -> "ForecastResult":
     """Infer with a backend trained in a prior step, attached by ``model_reference``.
 
     Builds the forecaster, attaches the already-trained model (a no-op for backends whose
     ``predict`` is self-contained, e.g. BQML referencing the model by config-derived id), predicts,
-    and returns the standardized long frame. Scoring + tracking are deferred to
-    :func:`score_and_track_step`, the single tracking point for every backend.
+    and returns the full :class:`~geaptimes.models.base.ForecastResult` -- the standardized long
+    frame plus backend ``metadata``. AutoML's metadata carries the built-in Vertex
+    ``ModelEvaluation`` cross-check (incl. RMSLE), which the component forwards on the predictions
+    artifact so :func:`score_and_track_step` can log it (namespaced, never ranked). Scoring +
+    tracking are deferred to :func:`score_and_track_step`, the single tracking point for every
+    backend.
     """
     fc = forecaster or _build_forecaster(cfg, model_name)
     fc.attach_model(model_reference)
     logger.info("inferring backend %s from %s", fc.name, model_reference or "<config>")
-    return fc.predict().predictions
+    return fc.predict()
 
 
 def _model_run_params(cfg: "ExperimentConfig", model_name: str) -> dict[str, Any]:
@@ -350,6 +354,7 @@ def score_and_track_step(  # noqa: PLR0913 - cfg + name + frame + injected seams
     actuals_loader: "Callable[[ExperimentConfig], pd.DataFrame] | None" = None,
     tracker: "ExperimentTracker | None" = None,
     now: "Callable[[], datetime] | None" = None,
+    vertex_eval: "dict[str, float] | None" = None,
 ) -> BackendResult:
     """Score a backend's predictions against the TEST actuals and track the run.
 
@@ -358,6 +363,10 @@ def score_and_track_step(  # noqa: PLR0913 - cfg + name + frame + injected seams
     produces the same metrics + ``ExperimentRun`` + artifacts and the comparison consumes them
     identically. Params are derived from the model config (:func:`_model_run_params`) rather than a
     live forecaster, since this pod only has the predictions, not the trained model.
+
+    ``vertex_eval`` is AutoML's built-in Vertex ``ModelEvaluation`` (MAE/RMSE/RMSLE) when present:
+    logged into the same run under a ``vertex_eval_*`` namespace and stashed on the record, but
+    computed on Vertex's own internal split -- an independent cross-check, never a ranking metric.
     """
     clock = now or _utc_now
     load_actuals = actuals_loader or _default_actuals_loader
@@ -390,13 +399,20 @@ def score_and_track_step(  # noqa: PLR0913 - cfg + name + frame + injected seams
                 ):
                     step = int(row.pop(HORIZON_STEP_COLUMN))
                     tracker.log_time_series_metrics(row, step=step)
+            # AutoML's built-in Vertex eval (incl. RMSLE), namespaced so it never collides with or
+            # ranks against the shared-holdout metrics -- an independent internal-split cross-check.
+            if vertex_eval:
+                tracker.log_metrics({f"vertex_eval_{key}": val for key, val in vertex_eval.items()})
             artifact_uri = tracker.log_artifacts(run_name, config=cfg, predictions=predictions)
+    metadata: dict[str, Any] = {"per_series": evaluation.per_series}
+    if vertex_eval:
+        metadata["vertex_model_evaluation"] = vertex_eval
     record = RunRecord(
         run_name=run_name,
         model=model_name,
         overrides={},
         metrics=metrics,
-        metadata={"per_series": evaluation.per_series},
+        metadata=metadata,
         artifact_uri=artifact_uri,
     )
     return BackendResult(record=record, predictions=predictions)
@@ -408,6 +424,7 @@ def render_report_step(
     predictions: "pd.DataFrame",
     *,
     actuals_loader: "Callable[[ExperimentConfig], pd.DataFrame] | None" = None,
+    vertex_eval: "dict[str, float] | None" = None,
 ) -> str:
     """Render one backend's forecast + residual charts as a self-contained HTML report.
 
@@ -417,6 +434,10 @@ def render_report_step(
     self-contained HTML doc (plotly.js inlined) with a per-series fan chart and the residual/bias
     diagnostics. Returns HTML text; the KFP shell writes it to the ``dsl.HTML`` artifact so it
     renders in the Vertex Pipelines UI.
+
+    ``vertex_eval`` (AutoML only) adds a labelled title annotation of Vertex's built-in
+    internal-split eval (MAE/RMSE/RMSLE) -- clearly marked as *not* the shared holdout so it is
+    never mistaken for a ranking result.
     """
     from geaptimes.experiment.visualize import (  # noqa: PLC0415 - lazy heavy (plotly) import
         fan_chart,
@@ -436,7 +457,11 @@ def render_report_step(
         target_col=data.target_column,
     )
     figures = [fan_chart(merged), residual_diagnostics(merged)]
-    return figures_to_html(f"{model_name} — forecast report", figures)
+    title = f"{model_name} — forecast report"
+    if vertex_eval:
+        annotation = ", ".join(f"{key.upper()}={val:.2f}" for key, val in vertex_eval.items())
+        title += f" (Vertex internal-split eval, not the shared holdout: {annotation})"
+    return figures_to_html(title, figures)
 
 
 def resolve_image_digest_step(

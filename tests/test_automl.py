@@ -354,6 +354,84 @@ def test_flatten_raises_on_missing_quantile_level() -> None:
         fc.predict()
 
 
+# -- Vertex built-in ModelEvaluation cross-check (WS-D) --------------------------------------------
+class _FakeEval:
+    def __init__(self, metrics: dict) -> None:
+        self.metrics = metrics
+
+
+class _FakeEvalModel:
+    def __init__(self, evaluations: list) -> None:
+        self._evaluations = evaluations
+        self.resource_name = "projects/x/models/m"
+
+    def list_model_evaluations(self) -> list:
+        return self._evaluations
+
+
+def test_vertex_evaluation_extracts_mae_rmse_rmsle() -> None:
+    fc = _forecaster()
+    fc.model = _FakeEvalModel(
+        [
+            _FakeEval(
+                {
+                    "meanAbsoluteError": 12.5,
+                    "rootMeanSquaredError": 18.0,
+                    "rootMeanSquaredLogError": 0.42,
+                    "someOtherMetric": 99.0,  # ignored
+                }
+            )
+        ]
+    )
+    out = fc.vertex_evaluation()
+    assert out == {"mae": 12.5, "rmse": 18.0, "rmsle": 0.42}
+
+
+def test_vertex_evaluation_none_when_unattached() -> None:
+    # No model attached (offline reader path) -> None, never a crash.
+    assert _forecaster().vertex_evaluation() is None
+
+
+def test_vertex_evaluation_none_when_no_evaluations() -> None:
+    fc = _forecaster()
+    fc.model = _FakeEvalModel([])  # model exists but has no evaluation yet
+    assert fc.vertex_evaluation() is None
+
+
+def test_vertex_evaluation_degrades_on_sdk_error() -> None:
+    class _Boom:
+        resource_name = "projects/x/models/m"
+
+        def list_model_evaluations(self) -> list:
+            raise RuntimeError("transient Vertex error")  # noqa: EM101, TRY003 - test fake
+
+    fc = _forecaster()
+    fc.model = _Boom()
+    assert fc.vertex_evaluation() is None  # best-effort: swallowed, not fatal
+
+
+def test_predict_attaches_vertex_evaluation_to_metadata() -> None:
+    cfg = _cfg()
+    raw = pd.DataFrame(
+        {
+            "start_station_name": ["s0"],
+            "date": pd.to_datetime(["2018-05-18"]),
+            "value": [10.0],
+            "q10": [8.0],
+            "q30": [9.0],
+            "q50": [10.0],
+            "q70": [11.0],
+            "q90": [12.0],
+        }
+    )
+    fc = AutoMLForecaster(cfg.models[0], cfg, prediction_reader=lambda: raw)
+    fc.model = _FakeEvalModel(
+        [_FakeEval({"meanAbsoluteError": 12.5, "rootMeanSquaredLogError": 0.42})]
+    )
+    result = fc.predict()
+    assert result.metadata["vertex_model_evaluation"] == {"mae": 12.5, "rmsle": 0.42}
+
+
 # -- output table resolution + labelling (live-run regressions, 4.9) -------------------------------
 class _FakeOutputInfo:
     def __init__(self, dataset: str, table: str) -> None:

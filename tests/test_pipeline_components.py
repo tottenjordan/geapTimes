@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 
 from geaptimes.experiment.runner import RunRecord
-from geaptimes.models.base import PREDICTION_COLUMNS
+from geaptimes.models.base import PREDICTION_COLUMNS, ForecastResult
 from geaptimes.pipelines import steps
 from geaptimes.pipelines.components import build_components
 from geaptimes.pipelines.steps import BackendResult
@@ -193,13 +193,13 @@ def test_train_backend_component(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_infer_backend_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen: dict[str, Any] = {}
 
-    def fake_infer(_cfg: object, model_name: str, model_reference: str) -> pd.DataFrame:
+    def fake_infer(_cfg: object, model_name: str, model_reference: str) -> ForecastResult:
         seen["model_name"] = model_name
         seen["model_reference"] = model_reference
-        return _predictions()
+        return ForecastResult(predictions=_predictions(), metadata={"backend": model_name})
 
     monkeypatch.setattr(steps, "infer_backend_step", fake_infer)
-    art = _FakeArtifact(str(tmp_path / "preds.parquet"))
+    art = _FakeDatasetArtifact(str(tmp_path / "preds.parquet"))
     out = COMPS.infer_backend.python_func(
         config_json=CFG_JSON,
         model_name="bqml_arima_xreg",
@@ -210,21 +210,52 @@ def test_infer_backend_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert out is None  # infer writes the predictions artifact; scoring happens downstream
     assert seen["model_reference"] == "ref-bqml_arima_xreg"
     assert len(pd.read_parquet(art.path)) == 2
+    # no Vertex eval for a non-AutoML backend -> nothing stamped on the artifact metadata
+    assert "vertex_model_evaluation" not in art.metadata
+
+
+def test_infer_backend_component_forwards_vertex_eval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fake_infer(_cfg: object, _model_name: str, _model_reference: str) -> ForecastResult:
+        return ForecastResult(
+            predictions=_predictions(),
+            metadata={"vertex_model_evaluation": {"mae": 12.5, "rmsle": 0.42}},
+        )
+
+    monkeypatch.setattr(steps, "infer_backend_step", fake_infer)
+    art = _FakeDatasetArtifact(str(tmp_path / "preds.parquet"))
+    COMPS.infer_backend.python_func(
+        config_json=CFG_JSON,
+        model_name="automl",
+        model_reference="projects/x/models/m",
+        infer=_FakeDatasetArtifact(),
+        predictions=art,
+    )
+    # AutoML's internal-split eval rides along on the artifact metadata (JSON-encoded) so the
+    # downstream scorer/report can surface it in the same run.
+    assert json.loads(art.metadata["vertex_model_evaluation"]) == {"mae": 12.5, "rmsle": 0.42}
 
 
 def test_score_and_track_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen: dict[str, Any] = {}
 
     def fake_score(
-        _cfg: object, model_name: str, _frame: object, *, tracker: object
+        _cfg: object,
+        model_name: str,
+        _frame: object,
+        *,
+        tracker: object = None,
+        vertex_eval: object = None,
     ) -> BackendResult:
         seen["model_name"] = model_name
         seen["tracker"] = tracker
+        seen["vertex_eval"] = vertex_eval
         return _backend_result(model_name)
 
     monkeypatch.setattr(steps, "score_and_track_step", fake_score)
     monkeypatch.setattr("geaptimes.experiment.tracking.ExperimentTracker", _FakeTracker)
-    art = _FakeArtifact(str(tmp_path / "preds.parquet"))
+    art = _FakeDatasetArtifact(str(tmp_path / "preds.parquet"))
     _predictions().to_parquet(art.path, index=False)  # infer step's artifact, read back here
     metrics = _FakeMetrics()
     out = COMPS.score_and_track.python_func(
@@ -254,6 +285,35 @@ def test_score_and_track_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     }
     assert seen["model_name"] == "bqml_arima_xreg"
     assert isinstance(seen["tracker"], _FakeTracker)
+    assert seen["vertex_eval"] is None  # no eval stamped on this artifact -> None passed through
+
+
+def test_score_and_track_component_passes_vertex_eval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_score(
+        _cfg: object,
+        model_name: str,
+        _frame: object,
+        *,
+        tracker: object = None,  # noqa: ARG001 - accepted by the shell, unused in this fake
+        vertex_eval: object = None,
+    ) -> BackendResult:
+        seen["vertex_eval"] = vertex_eval
+        return _backend_result(model_name)
+
+    monkeypatch.setattr(steps, "score_and_track_step", fake_score)
+    monkeypatch.setattr("geaptimes.experiment.tracking.ExperimentTracker", _FakeTracker)
+    art = _FakeDatasetArtifact(str(tmp_path / "preds.parquet"))
+    _predictions().to_parquet(art.path, index=False)
+    art.metadata["vertex_model_evaluation"] = json.dumps({"mae": 12.5, "rmsle": 0.42})
+    COMPS.score_and_track.python_func(
+        config_json=CFG_JSON, model_name="automl", predictions=art, metrics=_FakeMetrics()
+    )
+    # The JSON-encoded eval on the artifact metadata is parsed and passed to the step.
+    assert seen["vertex_eval"] == {"mae": 12.5, "rmsle": 0.42}
 
 
 def test_render_report_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -261,19 +321,24 @@ def test_render_report_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     # writing the returned HTML text to the report_html artifact path.
     seen: dict[str, Any] = {}
 
-    def fake_render(_cfg: object, model_name: str, _frame: object) -> str:
+    def fake_render(
+        _cfg: object, model_name: str, _frame: object, *, vertex_eval: object = None
+    ) -> str:
         seen["model_name"] = model_name
+        seen["vertex_eval"] = vertex_eval
         return "<html>report body</html>"
 
     monkeypatch.setattr(steps, "render_report_step", fake_render)
-    preds = _FakeArtifact(str(tmp_path / "preds.parquet"))
+    preds = _FakeDatasetArtifact(str(tmp_path / "preds.parquet"))
     _predictions().to_parquet(preds.path, index=False)
+    preds.metadata["vertex_model_evaluation"] = json.dumps({"mae": 12.5, "rmsle": 0.42})
     report = _FakeArtifact(str(tmp_path / "report.html"))
     out = COMPS.render_report.python_func(
-        config_json=CFG_JSON, model_name="bqml_arima_xreg", predictions=preds, report_html=report
+        config_json=CFG_JSON, model_name="automl", predictions=preds, report_html=report
     )
     assert out is None
-    assert seen["model_name"] == "bqml_arima_xreg"
+    assert seen["model_name"] == "automl"
+    assert seen["vertex_eval"] == {"mae": 12.5, "rmsle": 0.42}  # parsed from artifact metadata
     assert Path(report.path).read_text(encoding="utf-8") == "<html>report body</html>"
 
 
