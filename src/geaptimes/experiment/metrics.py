@@ -20,11 +20,12 @@ computed over fewer points than ``n_points`` — it is a reporting metric, never
 """
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from geaptimes.experiment.visualize import ACTUAL_COLUMN, merge_predictions_actuals
 from geaptimes.models.base import (
     FORECAST_COLUMN,
+    HORIZON_STEP_COLUMN,
     QUANTILES,
     SERIES_COLUMN,
     quantile_column,
@@ -144,6 +145,39 @@ def evaluate(  # noqa: PLR0913 - predictions + actuals + 3 config column names +
         for series, group in merged.groupby(SERIES_COLUMN, sort=True)
     ]
     return Evaluation(**_summary(merged, levels), per_series=per_series)
+
+
+def horizon_metrics(  # noqa: PLR0913 - predictions + actuals + 3 config columns + quantiles knob
+    predictions: "pd.DataFrame",
+    actuals: "pd.DataFrame",
+    *,
+    series_col: str,
+    time_col: str,
+    target_col: str,
+    quantiles: "list[float] | None" = None,
+) -> list[dict[str, float]]:
+    """Return one aggregate metric dict per forecast horizon step (the error-vs-horizon curve).
+
+    Groups the shared (series, date) join by :data:`~geaptimes.models.base.HORIZON_STEP_COLUMN`
+    and computes the same aggregate scalars as :func:`evaluate` (via :func:`_summary`) for each
+    step, so a tracked run can log how error grows over the forecast horizon (day 1..N) as a
+    TensorBoard time-series. Each row is ``{"horizon_step": h, "mae": ..., "rmse": ..., ...}``,
+    sorted by step. Inner-joined on (series, date); raises if the overlap is empty.
+    """
+    levels = QUANTILES if quantiles is None else quantiles
+    value_cols = [HORIZON_STEP_COLUMN, FORECAST_COLUMN, *(quantile_column(q) for q in levels)]
+    merged = _merge(
+        predictions,
+        actuals,
+        series_col=series_col,
+        time_col=time_col,
+        target_col=target_col,
+        value_cols=value_cols,
+    )
+    return [
+        {HORIZON_STEP_COLUMN: float(cast("int", step)), **_summary(group, levels)}
+        for step, group in merged.groupby(HORIZON_STEP_COLUMN, sort=True)
+    ]
 
 
 def _merge(  # noqa: PLR0913 - predictions + actuals + 3 config column names + value_cols selector

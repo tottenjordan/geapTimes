@@ -104,6 +104,67 @@ def ensure_artifact_registry(
         raise RuntimeError(msg)
 
 
+def ensure_tensorboard(
+    project: ProjectConfig,
+    *,
+    dry_run: bool,
+    runner: "Callable[[list[str]], tuple[int, str, str]] | None" = None,
+) -> str:
+    """Ensure a Vertex AI TensorBoard for the experiment and return its resource name (idempotent).
+
+    Time-series experiment metrics (the per-horizon error curves logged via
+    ``log_time_series_metrics``) require a backing TensorBoard set on the experiment. Vertex
+    creates TensorBoards with server-generated ids (no natural ``ALREADY_EXISTS`` key), so this
+    reuses an existing instance whose display name matches the ``<solution>-<project>`` convention
+    (looked up via ``gcloud ai tensorboards list``) and only creates a new labelled one when none
+    is found. Wire the returned resource name into ``execution.experiment_tensorboard``.
+    """
+    display_name = f"{SOLUTION}-{project.id}"
+    region = project.region
+    run = runner or _run_command
+    if dry_run:
+        logger.info("[dry-run] would ensure Vertex TensorBoard %r in %s", display_name, region)
+        return f"[dry-run:{display_name}]"
+
+    list_cmd = [
+        "gcloud",
+        "ai",
+        "tensorboards",
+        "list",
+        f"--project={project.id}",
+        f"--region={region}",
+        f"--filter=displayName={display_name}",
+        "--format=value(name)",
+    ]
+    code, out, err = run(list_cmd)
+    if code != 0:
+        msg = f"failed to list Vertex TensorBoards: {err.strip()}"
+        raise RuntimeError(msg)
+    existing = [line.strip() for line in out.splitlines() if line.strip()]
+    if existing:
+        logger.info("Reusing Vertex TensorBoard %s", existing[0])
+        return existing[0]
+
+    create_cmd = [
+        "gcloud",
+        "ai",
+        "tensorboards",
+        "create",
+        f"--display-name={display_name}",
+        f"--project={project.id}",
+        f"--region={region}",
+        f"--labels=solution={SOLUTION}",
+        "--format=value(name)",
+    ]
+    code, out, err = run(create_cmd)
+    if code != 0:
+        msg = f"failed to create Vertex TensorBoard {display_name!r}: {err.strip()}"
+        raise RuntimeError(msg)
+    name = out.strip()
+    logger.info("Created Vertex TensorBoard %s", name)
+    return name
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse args, load config, and provision resources."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -118,5 +179,11 @@ def main(argv: list[str] | None = None) -> int:
     ensure_dataset(cfg.project, dry_run=args.dry_run)
     ensure_bucket(cfg.project, dry_run=args.dry_run)
     ensure_artifact_registry(cfg.project, cfg.pipeline, dry_run=args.dry_run)
+    tensorboard = ensure_tensorboard(cfg.project, dry_run=args.dry_run)
+    logger.info(
+        "TensorBoard resource: %s -- set execution.experiment_tensorboard to this to enable "
+        "per-horizon time-series metrics",
+        tensorboard,
+    )
     logger.info("Done.")
     return 0

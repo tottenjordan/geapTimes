@@ -197,6 +197,7 @@ class _TrackingAip:
         self.params: list[dict] = []
         self.metrics: list[dict] = []
         self.calls: list[tuple] = []
+        self.time_series: list[tuple[dict, int]] = []
 
     def init(self, **kw: object) -> None:
         self.calls.append(("init", kw))
@@ -212,6 +213,9 @@ class _TrackingAip:
 
     def log_metrics(self, metrics: dict) -> None:
         self.metrics.append(metrics)
+
+    def log_time_series_metrics(self, metrics: dict, step: int | None = None) -> None:
+        self.time_series.append((metrics, step))
 
 
 def _predictions_frame() -> pd.DataFrame:
@@ -593,6 +597,39 @@ def test_score_and_track_step_logs_in_process_backend_params() -> None:
     )
     assert out.record.model == "bqml_arima_xreg"
     assert aip.params[0]["backend"] == "bqml"  # from model_cfg.params.type
+
+
+def test_score_and_track_step_logs_per_horizon_curve_when_tensorboard_set() -> None:
+    cfg = _cfg(execution={"experiment_name": "exp", "experiment_tensorboard": "tb-res"})
+    aip = _TrackingAip()
+    tracker = ExperimentTracker(cfg, aiplatform=aip, artifact_sink=lambda _uri, _text: None)
+    steps.score_and_track_step(
+        cfg,
+        "bqml_arima_xreg",
+        _predictions_frame(),
+        actuals_loader=lambda _c: _actuals_frame(),
+        tracker=tracker,
+        now=lambda: datetime(2018, 3, 18, 12, 0, 0),  # noqa: DTZ001 - fixed clock for test
+    )
+    # one time-series point per horizon step, logged at ascending integer steps.
+    steps_logged = [step for _metrics, step in aip.time_series]
+    assert steps_logged == [1, 2, 3]
+    assert all("mae" in metrics for metrics, _step in aip.time_series)
+
+
+def test_score_and_track_step_skips_per_horizon_curve_without_tensorboard() -> None:
+    cfg = _cfg()  # no experiment_tensorboard -> scalar metrics only
+    aip = _TrackingAip()
+    tracker = ExperimentTracker(cfg, aiplatform=aip, artifact_sink=lambda _uri, _text: None)
+    steps.score_and_track_step(
+        cfg,
+        "bqml_arima_xreg",
+        _predictions_frame(),
+        actuals_loader=lambda _c: _actuals_frame(),
+        tracker=tracker,
+        now=lambda: datetime(2018, 3, 18, 12, 0, 0),  # noqa: DTZ001 - fixed clock for test
+    )
+    assert aip.time_series == []
 
 
 # -- render report --------------------------------------------------------------------------------

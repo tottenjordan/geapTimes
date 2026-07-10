@@ -24,6 +24,7 @@ class FakeAip:
         self.calls: list[tuple] = []
         self.params: list[dict] = []
         self.metrics: list[dict] = []
+        self.time_series: list[tuple[dict, int]] = []
 
     def init(self, **kw: object) -> None:
         self.calls.append(("init", kw))
@@ -39,6 +40,9 @@ class FakeAip:
 
     def log_metrics(self, metrics: dict) -> None:
         self.metrics.append(metrics)
+
+    def log_time_series_metrics(self, metrics: dict, step: int | None = None) -> None:
+        self.time_series.append((metrics, step))
 
 
 def _tracker() -> tuple[ExperimentTracker, FakeAip, list[tuple[str, str]]]:
@@ -91,6 +95,34 @@ def test_log_metrics_drops_non_finite(caplog: pytest.LogCaptureFixture) -> None:
     assert aip.metrics[0] == {"mae": 1.0}
     assert "quantile_loss" in caplog.text
     assert "prmse" in caplog.text
+
+
+def test_log_time_series_metrics_records_step_and_drops_non_finite(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tracker, aip, _ = _tracker()
+    with caplog.at_level("WARNING"):
+        tracker.log_time_series_metrics({"mae": 2.0, "quantile_loss": float("nan")}, step=3)
+    assert aip.time_series[0] == ({"mae": 2.0}, 3)
+    assert "quantile_loss" in caplog.text
+
+
+def test_run_passes_experiment_tensorboard_when_set() -> None:
+    cfg = ExperimentConfig.model_validate(
+        {**BASE, "execution": {"experiment_name": "exp", "experiment_tensorboard": "tb-res"}}
+    )
+    aip = FakeAip()
+    tracker = ExperimentTracker(cfg, aiplatform=aip, artifact_sink=lambda _u, _t: None)
+    with tracker.run("r"):
+        pass
+    assert aip.calls[0][1]["experiment_tensorboard"] == "tb-res"
+
+
+def test_run_omits_experiment_tensorboard_when_unset() -> None:
+    tracker, aip, _ = _tracker()
+    with tracker.run("r"):
+        pass
+    assert "experiment_tensorboard" not in aip.calls[0][1]
 
 
 def test_artifact_base_uri() -> None:

@@ -17,7 +17,7 @@ from geaptimes.data.queries import (
     build_train_query,
 )
 from geaptimes.experiment.comparison import Comparison, rank_backends
-from geaptimes.experiment.metrics import evaluate
+from geaptimes.experiment.metrics import evaluate, horizon_metrics
 from geaptimes.experiment.runner import (
     RunRecord,
     _default_actuals_loader,
@@ -378,6 +378,18 @@ def score_and_track_step(  # noqa: PLR0913 - cfg + name + frame + injected seams
         with tracker.run(run_name):
             tracker.log_params(_model_run_params(cfg, model_name))
             tracker.log_metrics(metrics)
+            # Per-horizon error curve (error at forecast day 1..N) as a TensorBoard time-series --
+            # only when a backing TensorBoard is configured (log_time_series_metrics requires one).
+            if cfg.execution.experiment_tensorboard:
+                for row in horizon_metrics(
+                    predictions,
+                    actuals,
+                    series_col=data.series_column,
+                    time_col=data.time_column,
+                    target_col=data.target_column,
+                ):
+                    step = int(row.pop(HORIZON_STEP_COLUMN))
+                    tracker.log_time_series_metrics(row, step=step)
             artifact_uri = tracker.log_artifacts(run_name, config=cfg, predictions=predictions)
     record = RunRecord(
         run_name=run_name,

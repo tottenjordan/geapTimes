@@ -88,6 +88,10 @@ models:
 execution:
   target: cloud_pipeline
   experiment_name: citibike-daily-baseline
+  # Backing Vertex TensorBoard for per-horizon time-series metrics (error at forecast day 1..N).
+  # Provision it with `python -m geaptimes.gcp --config <this>` (reuses/creates geaptimes-<project>)
+  # and paste the printed resource name here to turn the curves on; unset => scalar metrics only.
+  # experiment_tensorboard: projects/<num>/locations/us-central1/tensorboards/<id>
 
 doe:
   axes: {}

@@ -193,6 +193,11 @@ class ExecutionConfig(_Base):
 
     target: Literal["local_cpu", "local_gpu", "cloud_pipeline"] = "local_cpu"
     experiment_name: str
+    # Optional backing Vertex TensorBoard (full resource name, e.g.
+    # ``projects/<n>/locations/<region>/tensorboards/<id>``) for the experiment. When set, the
+    # tracker passes it to ``aiplatform.init`` and each run logs per-horizon error curves via
+    # ``log_time_series_metrics``. Unset => scalar metrics only (no TensorBoard required).
+    experiment_tensorboard: str | None = None
 
 
 class DOEConfig(_Base):

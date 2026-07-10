@@ -75,12 +75,17 @@ class ExperimentTracker:
     def run(self, run_name: str) -> Iterator["ExperimentTracker"]:
         """Open a Vertex ``ExperimentRun`` named ``run_name`` for the lifetime of the block."""
         aip = self._resolve_aiplatform()
-        aip.init(
-            project=self.cfg.project.id,
-            location=self.cfg.project.region,
-            experiment=self.cfg.execution.experiment_name,
-            staging_bucket=f"{_GCS_PREFIX}{self.cfg.project.gcs_bucket}",
-        )
+        init_kwargs: dict[str, Any] = {
+            "project": self.cfg.project.id,
+            "location": self.cfg.project.region,
+            "experiment": self.cfg.execution.experiment_name,
+            "staging_bucket": f"{_GCS_PREFIX}{self.cfg.project.gcs_bucket}",
+        }
+        # A backing TensorBoard is required for per-horizon time-series metrics; only pass it when
+        # configured so scalar-only runs (no TensorBoard provisioned) still init cleanly.
+        if self.cfg.execution.experiment_tensorboard:
+            init_kwargs["experiment_tensorboard"] = self.cfg.execution.experiment_tensorboard
+        aip.init(**init_kwargs)
         logger.info("starting experiment run %s", run_name)
         aip.start_run(run_name)
         try:
@@ -111,6 +116,26 @@ class ExperimentTracker:
                 ", ".join(sorted(dropped)),
             )
         self._resolve_aiplatform().log_metrics(finite)
+
+    def log_time_series_metrics(self, metrics: dict[str, float], *, step: int) -> None:
+        """Log per-step time-series metrics to the run's backing TensorBoard, dropping non-finite.
+
+        Records ``metrics`` at integer ``step`` so successive calls build a curve (e.g. error at
+        each forecast horizon day). Requires the experiment to have a backing TensorBoard (set
+        ``execution.experiment_tensorboard``, passed to :meth:`run`'s ``aiplatform.init``).
+        Non-finite values are dropped for the same reason as :meth:`log_metrics` -- the metadata
+        service rejects ``NaN``/``Infinity`` -- so a point-only backend's ``NaN`` ``quantile_loss``
+        at a step never fails the whole run.
+        """
+        finite = {key: float(val) for key, val in metrics.items() if math.isfinite(val)}
+        dropped = [key for key in metrics if key not in finite]
+        if dropped:
+            logger.warning(
+                "dropping non-finite time-series metric(s) at step %d: %s",
+                step,
+                ", ".join(sorted(dropped)),
+            )
+        self._resolve_aiplatform().log_time_series_metrics(finite, step=step)
 
     def artifact_base(self, run_name: str) -> str:
         """The ``gs://`` prefix under which this run's artifacts are written."""
