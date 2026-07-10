@@ -17,6 +17,7 @@ dependencies = [
     "gunicorn>=26.0.0",
     "kfp>=2,<3",
     "pandas>=3.0.3",
+    "plotly>=6.0.0",
     "pydantic>=2",
     "python-dotenv>=1.2.2",
     "pyyaml>=6.0.3",

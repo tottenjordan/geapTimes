@@ -92,7 +92,7 @@ def test_partial_overlap_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
     # two forecast dates, only one has a matching actual -> a prediction row is dropped.
     preds = _preds(["s", "s"], ["2018-05-18", "2018-05-19"], [10.0, 10.0])
     actuals = _actuals(["s"], ["2018-05-18"], [10.0])
-    with caplog.at_level(logging.WARNING, logger="geaptimes.experiment.metrics"):
+    with caplog.at_level(logging.WARNING, logger="geaptimes.experiment.visualize"):
         out = _metrics(preds, actuals)
     assert out["n_points"] == 1.0
     assert "partial overlap" in caplog.text
@@ -102,7 +102,7 @@ def test_partial_overlap_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
 def test_full_overlap_logs_no_warning(caplog: pytest.LogCaptureFixture) -> None:
     preds = _preds(["s", "s"], ["2018-05-18", "2018-05-19"], [10.0, 12.0])
     actuals = _actuals(["s", "s"], ["2018-05-18", "2018-05-19"], [12.0, 12.0])
-    with caplog.at_level(logging.WARNING, logger="geaptimes.experiment.metrics"):
+    with caplog.at_level(logging.WARNING, logger="geaptimes.experiment.visualize"):
         _metrics(preds, actuals)
     assert "partial overlap" not in caplog.text
 

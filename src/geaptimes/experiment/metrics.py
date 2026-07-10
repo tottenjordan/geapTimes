@@ -22,21 +22,18 @@ computed over fewer points than ``n_points`` — it is a reporting metric, never
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from geaptimes.experiment.visualize import ACTUAL_COLUMN, merge_predictions_actuals
 from geaptimes.models.base import (
-    DATE_COLUMN,
     FORECAST_COLUMN,
     QUANTILES,
     SERIES_COLUMN,
     quantile_column,
 )
-from geaptimes.utils.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import pandas as pd
 
-logger = get_logger(__name__)
-
-_ACTUAL_COLUMN = "actual"
+_ACTUAL_COLUMN = ACTUAL_COLUMN
 
 
 @dataclass(frozen=True)
@@ -158,42 +155,20 @@ def _merge(  # noqa: PLR0913 - predictions + actuals + 3 config column names + v
     target_col: str,
     value_cols: list[str],
 ) -> "pd.DataFrame":
-    """Inner-join standardized predictions to config-named actuals on (series, date).
+    """Inner-join standardized predictions to config-named actuals, selecting ``value_cols``.
 
-    Selects ``[series, date, *value_cols]`` from ``predictions`` and renames the actuals' columns to
-    the standardized keys + ``actual``. Join keys are normalized to plain dates so Timestamp/date
-    representations align. Raises ``ValueError`` if no (series, date) keys overlap.
+    Thin wrapper over :func:`~geaptimes.experiment.visualize.merge_predictions_actuals` (the single
+    shared join) that restricts the prediction-side columns to exactly the ``value_cols`` this
+    scorer needs. Keeping the join in one place means visualization and scoring never drift.
     """
-    import pandas as pd  # noqa: PLC0415 - lazy heavy import
-
-    preds = predictions[[SERIES_COLUMN, DATE_COLUMN, *value_cols]].copy()
-    act = actuals[[series_col, time_col, target_col]].rename(
-        columns={series_col: SERIES_COLUMN, time_col: DATE_COLUMN, target_col: _ACTUAL_COLUMN}
+    return merge_predictions_actuals(
+        predictions,
+        actuals,
+        series_col=series_col,
+        time_col=time_col,
+        target_col=target_col,
+        value_cols=value_cols,
     )
-    preds[DATE_COLUMN] = pd.to_datetime(preds[DATE_COLUMN]).dt.date
-    act[DATE_COLUMN] = pd.to_datetime(act[DATE_COLUMN]).dt.date
-
-    merged = preds.merge(act, on=[SERIES_COLUMN, DATE_COLUMN], how="inner")
-    if merged.empty:
-        msg = "no overlapping (series, date) keys between predictions and actuals"
-        raise ValueError(msg)
-
-    # Partial-overlap visibility: an inner join silently drops prediction rows that found no actual
-    # (and actual rows with no prediction). Scoring then runs over a smaller support than either
-    # side — loud enough to matter for cross-backend comparability, so log it with the counts.
-    dropped_preds = len(preds) - len(merged)
-    dropped_acts = len(act) - len(merged)
-    if dropped_preds or dropped_acts:
-        logger.warning(
-            "partial overlap: scored over %d of %d prediction rows and %d actual rows "
-            "(%d predictions and %d actuals had no (series, date) match)",
-            len(merged),
-            len(preds),
-            len(act),
-            dropped_preds,
-            dropped_acts,
-        )
-    return merged
 
 
 def _summary(merged: "pd.DataFrame", quantiles: list[float]) -> dict[str, float]:
