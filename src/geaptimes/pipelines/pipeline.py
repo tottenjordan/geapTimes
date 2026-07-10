@@ -39,6 +39,7 @@ from geaptimes.pipelines.config import (
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kfp.dsl import PipelineTask
     from kfp.dsl.base_component import BaseComponent
+    from kfp.dsl.pipeline_channel import PipelineChannel
 
     from geaptimes.schemas import ExperimentConfig
 
@@ -100,6 +101,21 @@ def build_pipeline(  # noqa: PLR0915 - one task per DAG node
         task.set_memory_limit(memory_limit)
 
     def _body(config_json: str) -> None:  # noqa: PLR0915 - one task per DAG node + sizing
+        def _render(model_name: str, predictions: "PipelineChannel") -> None:
+            """Emit a per-backend interactive HTML report node over its predictions Dataset.
+
+            Consumes the same predictions artifact score_and_track reads (runs in parallel with
+            scoring); the fan + residual charts render in the Vertex Pipelines UI.
+            """
+            report = comps.render_report(
+                config_json=config_json,
+                model_name=model_name,
+                predictions=predictions,
+            )
+            report.set_caching_options(caching)
+            report.set_display_name(f"report:{model_name}")
+            _size(report)
+
         # Self-bootstrapping data prep: ensure source -> prepped exist (guarded by an
         # existence + config-fingerprint check inside the steps), then derive train/infer. The
         # prepped Dataset artifact flows from ensure-prepped into build-tables AND the TimesFM
@@ -148,6 +164,7 @@ def build_pipeline(  # noqa: PLR0915 - one task per DAG node
             score.set_display_name(f"score:{model_name}")
             _size(score)
             rows.append(score.outputs["Output"])
+            _render(model_name, infer.outputs["predictions"])
         if timesfm and reused_endpoint:
             # Warm-endpoint reuse branch (resolved at submit time): a fingerprint-matching endpoint
             # is already serving, so skip the whole register -> create -> deploy lifecycle and
@@ -170,6 +187,7 @@ def build_pipeline(  # noqa: PLR0915 - one task per DAG node
             score_timesfm.set_display_name("score:timesfm")
             _size(score_timesfm)
             rows.append(score_timesfm.outputs["Output"])
+            _render("timesfm", served.outputs["predictions"])
         elif timesfm:
             # Hybrid serving lifecycle via GCPC ops (standardized google.Vertex* artifacts +
             # ML-Metadata lineage + billing-label propagation). Our TimesFM is a *custom container*
@@ -254,6 +272,7 @@ def build_pipeline(  # noqa: PLR0915 - one task per DAG node
             score_timesfm.set_display_name("score:timesfm")
             _size(score_timesfm)
             rows.append(score_timesfm.outputs["Output"])
+            _render("timesfm", served.outputs["predictions"])
         compare = comps.compare_backends(rows=rows)
         compare.set_caching_options(caching)
         compare.set_display_name("compare-backends")

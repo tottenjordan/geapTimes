@@ -390,6 +390,43 @@ def score_and_track_step(  # noqa: PLR0913 - cfg + name + frame + injected seams
     return BackendResult(record=record, predictions=predictions)
 
 
+def render_report_step(
+    cfg: "ExperimentConfig",
+    model_name: str,
+    predictions: "pd.DataFrame",
+    *,
+    actuals_loader: "Callable[[ExperimentConfig], pd.DataFrame] | None" = None,
+) -> str:
+    """Render one backend's forecast + residual charts as a self-contained HTML report.
+
+    Loads the TEST actuals (same injectable loader as :func:`score_and_track_step`, so the report is
+    built over the identical backtest the metrics were scored on), joins them to the standardized
+    predictions via the shared ``merge_predictions_actuals`` join, and returns a single
+    self-contained HTML doc (plotly.js inlined) with a per-series fan chart and the residual/bias
+    diagnostics. Returns HTML text; the KFP shell writes it to the ``dsl.HTML`` artifact so it
+    renders in the Vertex Pipelines UI.
+    """
+    from geaptimes.experiment.visualize import (  # noqa: PLC0415 - lazy heavy (plotly) import
+        fan_chart,
+        figures_to_html,
+        merge_predictions_actuals,
+        residual_diagnostics,
+    )
+
+    load_actuals = actuals_loader or _default_actuals_loader
+    data = cfg.data
+    actuals = load_actuals(cfg)
+    merged = merge_predictions_actuals(
+        predictions,
+        actuals,
+        series_col=data.series_column,
+        time_col=data.time_column,
+        target_col=data.target_column,
+    )
+    figures = [fan_chart(merged), residual_diagnostics(merged)]
+    return figures_to_html(f"{model_name} — forecast report", figures)
+
+
 def resolve_image_digest_step(
     cfg: "ExperimentConfig",
     *,

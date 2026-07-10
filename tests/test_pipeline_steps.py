@@ -595,6 +595,22 @@ def test_score_and_track_step_logs_in_process_backend_params() -> None:
     assert aip.params[0]["backend"] == "bqml"  # from model_cfg.params.type
 
 
+# -- render report --------------------------------------------------------------------------------
+def test_render_report_step_builds_self_contained_html() -> None:
+    cfg = _cfg()
+    html = steps.render_report_step(
+        cfg,
+        "bqml_arima_xreg",
+        _predictions_frame(),
+        actuals_loader=lambda _c: _actuals_frame(),
+    )
+    # Built over the same injected TEST actuals the scorer uses; a self-contained HTML report with
+    # the fan + residual figures (plotly.js inlined, no CDN) and the backend name in the title.
+    assert "bqml_arima_xreg" in html
+    assert html.count('class="plotly-graph-div"') == 2  # fan chart + residual diagnostics
+    assert 'src="https://cdn.plot.ly' not in html
+
+
 # -- compare --------------------------------------------------------------------------------------
 def test_compare_step_ranks_by_rmse_then_mae() -> None:
     results = [

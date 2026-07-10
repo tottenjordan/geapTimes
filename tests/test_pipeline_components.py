@@ -256,6 +256,27 @@ def test_score_and_track_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     assert isinstance(seen["tracker"], _FakeTracker)
 
 
+def test_render_report_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The render component reads the predictions Dataset and delegates to render_report_step,
+    # writing the returned HTML text to the report_html artifact path.
+    seen: dict[str, Any] = {}
+
+    def fake_render(_cfg: object, model_name: str, _frame: object) -> str:
+        seen["model_name"] = model_name
+        return "<html>report body</html>"
+
+    monkeypatch.setattr(steps, "render_report_step", fake_render)
+    preds = _FakeArtifact(str(tmp_path / "preds.parquet"))
+    _predictions().to_parquet(preds.path, index=False)
+    report = _FakeArtifact(str(tmp_path / "report.html"))
+    out = COMPS.render_report.python_func(
+        config_json=CFG_JSON, model_name="bqml_arima_xreg", predictions=preds, report_html=report
+    )
+    assert out is None
+    assert seen["model_name"] == "bqml_arima_xreg"
+    assert Path(report.path).read_text(encoding="utf-8") == "<html>report body</html>"
+
+
 def test_endpoint_predict_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # The serving predict component reads the Vertex endpoint resource name from the GCPC
     # VertexEndpoint artifact's metadata, then only emits the predictions artifact; scoring/tracking
@@ -307,6 +328,7 @@ def test_teardown_serving_component(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_compare_backends_component(tmp_path: Path) -> None:
     art = _FakeArtifact(str(tmp_path / "comparison.json"))
     md = _FakeArtifact(str(tmp_path / "ranking.md"))
+    html = _FakeArtifact(str(tmp_path / "comparison.html"))
     rows = [
         base64.b64encode(
             json.dumps(
@@ -341,8 +363,14 @@ def test_compare_backends_component(tmp_path: Path) -> None:
             ).encode()
         ),
     ]
-    winner = COMPS.compare_backends.python_func(rows=rows, comparison=art, ranking_md=md)
+    winner = COMPS.compare_backends.python_func(
+        rows=rows, comparison=art, ranking_md=md, report_html=html
+    )
     assert winner == "bqml_arima_xreg"
+    # The interactive cross-backend metric bar chart is written as a self-contained HTML artifact.
+    html_text = Path(html.path).read_text(encoding="utf-8")
+    assert 'class="plotly-graph-div"' in html_text
+    assert "Backend comparison" in html_text
     saved = json.loads(Path(art.path).read_text(encoding="utf-8"))
     assert saved["winner"] == "bqml_arima_xreg"
     assert [r["model"] for r in saved["ranking"]] == ["bqml_arima_xreg", "timesfm"]

@@ -12,7 +12,9 @@ only the installed ``geaptimes`` package. Predictions flow between components as
 ``Dataset`` artifacts on the pipeline root; per-backend ``{model, mae, rmse}`` dicts are returned as
 JSON parameters and collected by ``compare_backends`` to pick the winner. For at-a-glance results in
 the Vertex Pipelines UI, ``score_and_track`` also emits a ``Metrics`` artifact (per-backend MAE /
-RMSE scalars) and ``compare_backends`` a ``Markdown`` ranking table.
+RMSE scalars) and ``compare_backends`` a ``Markdown`` ranking table. A per-backend ``render_report``
+component emits an interactive ``HTML`` artifact (fan + residual charts) and ``compare_backends``
+adds an ``HTML`` cross-backend metric bar chart -- both self-contained (plotly.js inlined).
 """
 
 from dataclasses import dataclass
@@ -31,6 +33,7 @@ class PipelineComponents:
     train_backend: Any
     infer_backend: Any
     score_and_track: Any
+    render_report: Any
     endpoint_predict: Any
     endpoint_predict_by_name: Any
     batch_predict: Any
@@ -179,6 +182,28 @@ def build_components(image: str) -> PipelineComponents:  # noqa: PLR0915, C901 -
         return base64.b64encode(payload.encode("utf-8")).decode("ascii")
 
     @dsl.component(base_image=image)
+    def render_report(
+        config_json: str,
+        model_name: str,
+        predictions: dsl.Input[dsl.Dataset],
+        report_html: dsl.Output[dsl.HTML],
+    ) -> None:
+        from pathlib import Path
+
+        import pandas as pd
+
+        from geaptimes.pipelines import steps
+        from geaptimes.schemas import ExperimentConfig
+
+        # Same predictions Dataset score_and_track consumes: build the interactive fan + residual
+        # charts for this backend and write them as a self-contained HTML artifact (plotly.js
+        # inlined) that renders in the Vertex Pipelines UI.
+        cfg = ExperimentConfig.model_validate_json(config_json)
+        frame = pd.read_parquet(predictions.path)
+        html = steps.render_report_step(cfg, model_name, frame)
+        Path(report_html.path).write_text(html, encoding="utf-8")
+
+    @dsl.component(base_image=image)
     def endpoint_predict(
         config_json: str,
         endpoint: dsl.Input[dsl.Artifact],
@@ -243,12 +268,14 @@ def build_components(image: str) -> PipelineComponents:  # noqa: PLR0915, C901 -
         rows: list,
         comparison: dsl.Output[dsl.Dataset],
         ranking_md: dsl.Output[dsl.Markdown],
+        report_html: dsl.Output[dsl.HTML],
     ) -> str:
         import base64
         import json
         from pathlib import Path
 
         from geaptimes.experiment.comparison import render_ranking_markdown
+        from geaptimes.experiment.visualize import figures_to_html, metric_bar_chart
         from geaptimes.pipelines import steps
 
         # ``rows`` are base64(JSON) strings emitted by score_and_track (see the note there).
@@ -260,6 +287,10 @@ def build_components(image: str) -> PipelineComponents:  # noqa: PLR0915, C901 -
         # Pipelines UI); the winner row is flagged and the full metric set is shown. Rendered by the
         # shared helper so the pipeline and the run_experiment CLI produce identical reports.
         Path(ranking_md.path).write_text(render_ranking_markdown(result), encoding="utf-8")
+        # Interactive cross-backend metric bar chart as a self-contained HTML artifact (same ranking
+        # the Markdown table renders, charted); plotly.js inlined so it renders offline in the UI.
+        chart_html = figures_to_html("Backend comparison", [metric_bar_chart(result)])
+        Path(report_html.path).write_text(chart_html, encoding="utf-8")
         return result.winner
 
     return PipelineComponents(
@@ -269,6 +300,7 @@ def build_components(image: str) -> PipelineComponents:  # noqa: PLR0915, C901 -
         train_backend=train_backend,
         infer_backend=infer_backend,
         score_and_track=score_and_track,
+        render_report=render_report,
         endpoint_predict=endpoint_predict,
         endpoint_predict_by_name=endpoint_predict_by_name,
         batch_predict=batch_predict,
