@@ -32,6 +32,35 @@ container (Model Garden → endpoint); side-by-side comparison DAG.
 
 ---
 
+## Post-Stage-5 — Visualization, Time-Series Metrics & AutoML Eval Cross-Check — COMPLETE
+
+Approved plan snapshot `docs/plans/008_visualization-timeseries-automl-eval.md`. Adds a
+visualization + richer-tracking layer on top of the existing artifacts (**no scorer math changes**):
+shared plotly module, in-pipeline interactive HTML reports, TensorBoard-backed per-horizon error
+curves, and AutoML's built-in Vertex `ModelEvaluation` (incl. RMSLE) as an internal-split
+cross-check. Design note: `docs/notes/visualization-timeseries-automl-eval-design.md`.
+
+| WS | Item | Status | Commit |
+|----|------|--------|--------|
+| A | `experiment/visualize.py` — shared `(series,date)` join (`metrics._merge` delegates), plotly fan chart + residual/bias diagnostics + metric bar chart, self-contained inline-plotly HTML | done | `7f7aa9a` |
+| B | In-pipeline render components — per-backend `render_report` HTML artifact + `compare_backends` metric bar chart, rendered in the Vertex Pipelines UI | done | `55a78e4` |
+| C | TensorBoard per-horizon time-series metrics — `horizon_metrics`, `log_time_series_metrics`, `ensure_tensorboard` (idempotent by display name), `execution.experiment_tensorboard` opt-in | done | `3697bb6` |
+| D | AutoML Vertex `ModelEvaluation` cross-check — `vertex_evaluation` (MAE/RMSE/RMSLE), forwarded on the predictions artifact, logged `vertex_eval_*` namespaced (never ranked) + report annotation | done | `685d351` |
+| HK | Housekeeping — floor-budget comment (72-node-hour regression finding) + `automl-eval-metric-comparability.md` update + new design note | done | `a1df62c` |
+
+### Post-Stage-5 design notes
+
+- **No metric-math changes** — every new number reuses the Stage 5 `_summary`/`evaluate`; the charts
+  and per-horizon curves partition the *same* shared join the scorer uses (parity by construction).
+- **Inline plotly.js, not CDN** — reports self-contain the bundle (once, on the first figure) so they
+  render offline behind VPC-SC in the Vertex UI.
+- **TensorBoard opt-in** — per-horizon curves log only when `execution.experiment_tensorboard` is set;
+  scalar-only runs need no TensorBoard.
+- **AutoML eval is a cross-check, never a ranking row** — computed on Vertex's own internal split (not
+  the shared 14-day holdout); namespaced `vertex_eval_*` and kept out of the compare payload.
+
+---
+
 ## Tier 2 — Stage 5 (Standardized Evaluation & Entry Point) — COMPLETE
 
 Approved 2026-06-30; snapshot `docs/plans/006_stage-5-standardized-evaluation-and-entry-point.md`.
