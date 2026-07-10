@@ -83,7 +83,12 @@ models:
       # apples-to-apples comparison against the other backends' mean-targeting point forecasts.
       optimization_objective: minimize-rmse
       context_window: 28
-      budget_milli_node_hours: 1000 # floor budget (1 node-hour); keeps the live run cheap
+      # Floor budget (1 node-hour; the API caps train budget at [1000, 72000] milli-node-hours --
+      # there is no "unlimited"). A 72-node-hour run was tried and *regressed* the holdout point
+      # metrics (MAE 130.3->145.8, RMSE 169.5->184.9) after ~26 h of training -- overfitting on this
+      # tiny dataset (25 stations, daily) -- so the floor is the better default. See
+      # docs/notes/automl-eval-metric-comparability.md for the full finding.
+      budget_milli_node_hours: 1000
 
 execution:
   target: cloud_pipeline

@@ -195,6 +195,29 @@ actually best** (0.420): classic MAPE weights low-demand days (where the mean-ta
 well), while pMAE/pRMSE weight high-demand stations (where it lags) — exactly why MAPE is display-only
 and never a ranking key.
 
+## Budget probe: 72 node-hours *regressed* the floor (2026-07-08)
+
+With the median bias removed (`minimize-rmse`) and a residual gap attributed to the floor training
+budget, the obvious lever was **more budget**. Vertex caps AutoML Forecasting training budget at
+`[1000, 72000]` milli-node-hours (there is no "unlimited"), so the maximum was tried:
+`budget_milli_node_hours: 72000` (72 node-hours). The run trained for **~26 h** and then **scored
+*worse* than the 1-node-hour floor**:
+
+| budget | mae | rmse |
+| --- | --- | --- |
+| 1000 (floor, 1 node-hr) | 130.3 | 169.5 |
+| 72000 (max, 72 node-hr) | **145.8** | **184.9** |
+
+More budget made AutoML **overfit** on this tiny dataset (25 stations × daily) — a longer
+architecture search fit the train split more tightly and generalized worse to the 14-day holdout.
+The extra ~26 h of billable training bought a **regression**, not an improvement.
+
+**Decision:** the floor budget (`1000`) is the better default and is restored in
+`config/comparison_config.yaml` (the config comment records this finding inline). The residual
+AutoML gap is a small-data ceiling, not budget starvation — throwing node-hours at it is
+counterproductive here. (On a larger dataset the trade-off would likely differ; this conclusion is
+specific to the 25-station daily Citibike slice.)
+
 ## Takeaways
 
 - The comparison is structurally fair: one shared scorer, one inner join, identical formulas.
