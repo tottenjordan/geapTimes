@@ -96,7 +96,7 @@ execution:
   # Backing Vertex TensorBoard for per-horizon time-series metrics (error at forecast day 1..N).
   # Provision it with `python -m geaptimes.gcp --config <this>` (reuses/creates geaptimes-<project>)
   # and paste the printed resource name here to turn the curves on; unset => scalar metrics only.
-  # experiment_tensorboard: projects/<num>/locations/us-central1/tensorboards/<id>
+  experiment_tensorboard: projects/934903580331/locations/us-central1/tensorboards/4513646964625113088
 
 doe:
   axes: {}
