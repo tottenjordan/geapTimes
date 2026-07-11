@@ -79,3 +79,22 @@ source of **RMSLE**.
   tested with fakes; nothing here needs cloud to test.
 - **Governed + cheap by default.** HTML inlines so it survives VPC-SC; TensorBoard is opt-in; the
   AutoML cross-check is best-effort and namespaced so it can never corrupt the ranking.
+
+## Live confirmation (2026-07-10)
+
+Ran end-to-end against `hybrid-vertex`: provisioned TensorBoard `geaptimes-hybrid-vertex`
+(`.../tensorboards/4513646964625113088`) out-of-band via `python -m geaptimes.gcp`, wired it into
+`config/comparison_config.yaml`, rebuilt the image (plotly baked in), and submitted the 3-backend
+`geaptimes-comparison__top25_h14_t14_v14` — **22/22 tasks SUCCEEDED**.
+
+- All three runs logged **14 per-horizon time-series steps** (day 1→14). `quantile_loss` present for
+  TimesFM & BQML, absent for AutoML (point-only under `minimize-rmse`) — the non-finite guard dropped
+  it cleanly, no run failure.
+- The AutoML run carried `vertex_eval_*` (RMSLE 0.71 / RMSE 69.47 / MAE 50.23) in the same run,
+  namespaced and out of the compare payload — internal-split numbers, not comparable to the shared
+  holdout (exactly why they are never a ranking row).
+- **Operational note:** the TensorBoard is created **once, out of band** by the provisioning script,
+  not by the pipeline; the pipeline only references it by resource name via
+  `execution.experiment_tensorboard` → `aiplatform.init(experiment_tensorboard=...)`. Unset ⇒ scalar
+  metrics only, `init` omits the arg. AutoML training (~2 h) dominates wall-clock even at the floor
+  budget; TimesFM + BQML complete in the first ~27 min.

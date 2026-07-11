@@ -59,6 +59,30 @@ cross-check. Design note: `docs/notes/visualization-timeseries-automl-eval-desig
 - **AutoML eval is a cross-check, never a ranking row** — computed on Vertex's own internal split (not
   the shared 14-day holdout); namespaced `vertex_eval_*` and kept out of the compare payload.
 
+### Live confirmation run (2026-07-10, closed) — `0ccdb9d`
+
+Provisioned the real Vertex TensorBoard `geaptimes-hybrid-vertex`
+(`projects/934903580331/locations/us-central1/tensorboards/4513646964625113088`) via
+`python -m geaptimes.gcp` (created out-of-band, not in the pipeline), wired it into
+`config/comparison_config.yaml`, rebuilt the runtime image (plotly + render/eval components baked in;
+Cloud Build `e86a0cae`, 3m5s on cached torch/checkpoint layers), and submitted the full 3-backend
+run `geaptimes-comparison__top25_h14_t14_v14` (`--no-cache`). **All 22/22 tasks SUCCEEDED.**
+Learnings:
+
+- **Per-horizon curves are live (WS-C).** All three runs
+  (`timesfm-20260710-203853`, `bqml-arima-xreg-20260710-203751`, `automl-20260710-230508`) carry
+  **14 time-series steps** (forecast day 1→14) over `mae/rmse/mse/mape/smape/pmae/prmse/n_points`.
+  `quantile_loss` appears only for TimesFM & BQML; AutoML omits it (point-only under `minimize-rmse`)
+  — the non-finite drop guard behaved as designed, no run failure.
+- **AutoML cross-check is live (WS-D).** The AutoML run logged `vertex_eval_*` (RMSLE 0.71, RMSE
+  69.47, MAE 50.23) in the *same* run, namespaced and never entering the compare payload. These are
+  Vertex's internal-split numbers — far below the shared-holdout figures, as expected (different split,
+  not comparable) — reconfirming why they must never be a ranking row.
+- **AutoML training dominates wall-clock.** ~2 h for `train-backend-2` even at the 1000 milli-node-hour
+  floor (fixed ingestion/architecture-search overhead; the budget caps compute, not setup); TimesFM +
+  BQML finished their full chains in the first ~27 min. Total job ~20 h wall (mostly the AutoML tail +
+  batch inference).
+
 ---
 
 ## Tier 2 — Stage 5 (Standardized Evaluation & Entry Point) — COMPLETE
