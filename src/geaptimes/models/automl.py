@@ -53,6 +53,14 @@ _PREDICTED_VALUE_COLUMN = "value"
 _QUANTILE_VALUES_FIELD = "quantile_values"
 _QUANTILE_PREDICTIONS_FIELD = "quantile_predictions"
 _QUANTILE_MATCH_TOLERANCE = 1e-6
+# Vertex AutoML's built-in ModelEvaluation metric keys mapped to short names. This evaluation is
+# computed on AutoML's OWN internal test split (not the shared holdout) and is the sole source of
+# RMSLE; see AutoMLForecaster.vertex_evaluation for the never-a-ranking-row caveat.
+_VERTEX_EVAL_KEYS: dict[str, str] = {
+    "mae": "meanAbsoluteError",
+    "rmse": "rootMeanSquaredError",
+    "rmsle": "rootMeanSquaredLogError",
+}
 
 
 def _label_bq_table(client: Any, table_id: str) -> None:  # noqa: ANN401 - external SDK client
@@ -304,11 +312,44 @@ class AutoMLForecaster(Forecaster):
         raw = self._read_predictions()
         flat = self._flatten_automl_output(raw, pd)
         predictions = self._to_predictions(flat, pd)
-        metadata = {
+        metadata: dict[str, Any] = {
             "job_display_name": self.display_name,
             "objective": self.params.optimization_objective,
         }
+        # Independent cross-check: attach AutoML's own built-in eval (incl. RMSLE) when a trained
+        # model is present. Absent for the offline-reader path (no model) -- see vertex_evaluation.
+        vertex_eval = self.vertex_evaluation()
+        if vertex_eval:
+            metadata["vertex_model_evaluation"] = vertex_eval
         return ForecastResult(predictions=predictions, metadata=metadata)
+
+    def vertex_evaluation(self) -> "dict[str, float] | None":
+        """AutoML's built-in Vertex ``ModelEvaluation`` (MAE / RMSE / RMSLE), or ``None``.
+
+        CAVEAT: these metrics are computed on Vertex AutoML's **own internal test split** -- NOT the
+        shared 14-day holdout every backend is ranked on. They are an independent sanity check and
+        the sole source of RMSLE, and must **never** be used as a ranking row. Best-effort: returns
+        ``None`` (never raises) when the model is unattached, no evaluation exists yet, or the SDK
+        surface differs, so a missing cross-check never fails the run.
+        """
+        if self.model is None:
+            return None
+        try:
+            evaluations = list(self.model.list_model_evaluations())
+        except Exception:  # noqa: BLE001 - the cross-check is best-effort, never fatal
+            logger.warning("could not fetch Vertex model evaluation", exc_info=True)
+            return None
+        if not evaluations:
+            return None
+        metrics = getattr(evaluations[0], "metrics", None)
+        if metrics is None or not hasattr(metrics, "get"):
+            return None
+        out: dict[str, float] = {}
+        for short, vertex_key in _VERTEX_EVAL_KEYS.items():
+            value = metrics.get(vertex_key)
+            if value is not None:
+                out[short] = float(value)
+        return out or None
 
     def _read_predictions(self) -> "pd.DataFrame":
         """Submit batch prediction and return the raw predictions frame."""

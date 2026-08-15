@@ -32,6 +32,59 @@ container (Model Garden → endpoint); side-by-side comparison DAG.
 
 ---
 
+## Post-Stage-5 — Visualization, Time-Series Metrics & AutoML Eval Cross-Check — COMPLETE
+
+Approved plan snapshot `docs/plans/008_visualization-timeseries-automl-eval.md`. Adds a
+visualization + richer-tracking layer on top of the existing artifacts (**no scorer math changes**):
+shared plotly module, in-pipeline interactive HTML reports, TensorBoard-backed per-horizon error
+curves, and AutoML's built-in Vertex `ModelEvaluation` (incl. RMSLE) as an internal-split
+cross-check. Design note: `docs/notes/visualization-timeseries-automl-eval-design.md`.
+
+| WS | Item | Status | Commit |
+|----|------|--------|--------|
+| A | `experiment/visualize.py` — shared `(series,date)` join (`metrics._merge` delegates), plotly fan chart + residual/bias diagnostics + metric bar chart, self-contained inline-plotly HTML | done | `7f7aa9a` |
+| B | In-pipeline render components — per-backend `render_report` HTML artifact + `compare_backends` metric bar chart, rendered in the Vertex Pipelines UI | done | `55a78e4` |
+| C | TensorBoard per-horizon time-series metrics — `horizon_metrics`, `log_time_series_metrics`, `ensure_tensorboard` (idempotent by display name), `execution.experiment_tensorboard` opt-in | done | `3697bb6` |
+| D | AutoML Vertex `ModelEvaluation` cross-check — `vertex_evaluation` (MAE/RMSE/RMSLE), forwarded on the predictions artifact, logged `vertex_eval_*` namespaced (never ranked) + report annotation | done | `685d351` |
+| HK | Housekeeping — floor-budget comment (72-node-hour regression finding) + `automl-eval-metric-comparability.md` update + new design note | done | `a1df62c` |
+
+### Post-Stage-5 design notes
+
+- **No metric-math changes** — every new number reuses the Stage 5 `_summary`/`evaluate`; the charts
+  and per-horizon curves partition the *same* shared join the scorer uses (parity by construction).
+- **Inline plotly.js, not CDN** — reports self-contain the bundle (once, on the first figure) so they
+  render offline behind VPC-SC in the Vertex UI.
+- **TensorBoard opt-in** — per-horizon curves log only when `execution.experiment_tensorboard` is set;
+  scalar-only runs need no TensorBoard.
+- **AutoML eval is a cross-check, never a ranking row** — computed on Vertex's own internal split (not
+  the shared 14-day holdout); namespaced `vertex_eval_*` and kept out of the compare payload.
+
+### Live confirmation run (2026-07-10, closed) — `0ccdb9d`
+
+Provisioned the real Vertex TensorBoard `geaptimes-hybrid-vertex`
+(`projects/934903580331/locations/us-central1/tensorboards/4513646964625113088`) via
+`python -m geaptimes.gcp` (created out-of-band, not in the pipeline), wired it into
+`config/comparison_config.yaml`, rebuilt the runtime image (plotly + render/eval components baked in;
+Cloud Build `e86a0cae`, 3m5s on cached torch/checkpoint layers), and submitted the full 3-backend
+run `geaptimes-comparison__top25_h14_t14_v14` (`--no-cache`). **All 22/22 tasks SUCCEEDED.**
+Learnings:
+
+- **Per-horizon curves are live (WS-C).** All three runs
+  (`timesfm-20260710-203853`, `bqml-arima-xreg-20260710-203751`, `automl-20260710-230508`) carry
+  **14 time-series steps** (forecast day 1→14) over `mae/rmse/mse/mape/smape/pmae/prmse/n_points`.
+  `quantile_loss` appears only for TimesFM & BQML; AutoML omits it (point-only under `minimize-rmse`)
+  — the non-finite drop guard behaved as designed, no run failure.
+- **AutoML cross-check is live (WS-D).** The AutoML run logged `vertex_eval_*` (RMSLE 0.71, RMSE
+  69.47, MAE 50.23) in the *same* run, namespaced and never entering the compare payload. These are
+  Vertex's internal-split numbers — far below the shared-holdout figures, as expected (different split,
+  not comparable) — reconfirming why they must never be a ranking row.
+- **AutoML training dominates wall-clock.** ~2 h for `train-backend-2` even at the 1000 milli-node-hour
+  floor (fixed ingestion/architecture-search overhead; the budget caps compute, not setup); TimesFM +
+  BQML finished their full chains in the first ~27 min. Total job ~20 h wall (mostly the AutoML tail +
+  batch inference).
+
+---
+
 ## Tier 2 — Stage 5 (Standardized Evaluation & Entry Point) — COMPLETE
 
 Approved 2026-06-30; snapshot `docs/plans/006_stage-5-standardized-evaluation-and-entry-point.md`.

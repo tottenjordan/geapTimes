@@ -26,11 +26,32 @@ scorer, and serves TimesFM via a **hybrid** of Google Cloud Pipeline Components 
 infra) and custom components (all logic + tracking). When adding a pipeline node, follow the
 GCPC-vs-custom split in [CODE_STANDARDS.md](./CODE_STANDARDS.md#pipeline-components--gcpc-vs-custom-hybrid-serving).
 
+On top of the shared scorer sits a visualization + richer-tracking layer (**no scorer-math
+changes**): per-backend interactive **HTML reports** (`experiment/visualize.py`), **per-horizon
+error curves** logged to a backing TensorBoard (opt-in via `execution.experiment_tensorboard`), and
+the AutoML backend's built-in Vertex `ModelEvaluation` surfaced as a namespaced `vertex_eval_*`
+internal-split cross-check (never a ranking row).
+
 ## Planning & progress
 
 - **[PLANS.md](./PLANS.md)** is the living tracker: a coarse master roadmap plus the active
   stage decomposed into numbered items with status and commit hashes.
 - Work proceeds in staged milestones, each ending in a STOP checkpoint for approval.
+
+## Current status (snapshot — see PLANS.md for the living detail)
+
+- **Post-Stage-5 — Visualization, Time-Series Metrics & AutoML Eval Cross-Check: COMPLETE and
+  verified live.** The full 3-backend run `geaptimes-comparison__top25_h14_t14_v14` SUCCEEDED (22/22);
+  per-horizon curves + `vertex_eval_*` confirmed in the Vertex UI.
+- **Active branch `viz-experiment-eval` → PR #5**, stacked on **PR #4** (`eval-normalized-metrics`);
+  #5 auto-retargets to `main` once #4 merges. Nothing is merged to `main` yet.
+- **Live resources:** Vertex TensorBoard
+  `projects/934903580331/locations/us-central1/tensorboards/4513646964625113088`
+  (`geaptimes-hybrid-vertex`), wired into `config/comparison_config.yaml`; runtime image
+  `us-central1-docker.pkg.dev/hybrid-vertex/geaptimes/geaptimes-runtime:latest` (plotly + render/eval
+  components baked in).
+- **Likely next steps:** merge PR #4 then #5, or start the next milestone — discuss with the user
+  first, then track numbered items in PLANS.md.
 
 ## Notes
 

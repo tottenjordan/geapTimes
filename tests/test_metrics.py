@@ -6,10 +6,11 @@ import math
 import pandas as pd
 import pytest
 
-from geaptimes.experiment.metrics import Evaluation, evaluate, point_metrics
+from geaptimes.experiment.metrics import Evaluation, evaluate, horizon_metrics, point_metrics
 from geaptimes.models.base import (
     DATE_COLUMN,
     FORECAST_COLUMN,
+    HORIZON_STEP_COLUMN,
     MODEL_COLUMN,
     QUANTILES,
     SERIES_COLUMN,
@@ -92,7 +93,7 @@ def test_partial_overlap_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
     # two forecast dates, only one has a matching actual -> a prediction row is dropped.
     preds = _preds(["s", "s"], ["2018-05-18", "2018-05-19"], [10.0, 10.0])
     actuals = _actuals(["s"], ["2018-05-18"], [10.0])
-    with caplog.at_level(logging.WARNING, logger="geaptimes.experiment.metrics"):
+    with caplog.at_level(logging.WARNING, logger="geaptimes.experiment.visualize"):
         out = _metrics(preds, actuals)
     assert out["n_points"] == 1.0
     assert "partial overlap" in caplog.text
@@ -102,7 +103,7 @@ def test_partial_overlap_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
 def test_full_overlap_logs_no_warning(caplog: pytest.LogCaptureFixture) -> None:
     preds = _preds(["s", "s"], ["2018-05-18", "2018-05-19"], [10.0, 12.0])
     actuals = _actuals(["s", "s"], ["2018-05-18", "2018-05-19"], [12.0, 12.0])
-    with caplog.at_level(logging.WARNING, logger="geaptimes.experiment.metrics"):
+    with caplog.at_level(logging.WARNING, logger="geaptimes.experiment.visualize"):
         _metrics(preds, actuals)
     assert "partial overlap" not in caplog.text
 
@@ -237,3 +238,66 @@ def test_evaluate_empty_overlap_raises() -> None:
     actuals = _actuals(["s"], ["2019-01-01"], [10.0])
     with pytest.raises(ValueError, match="no overlapping"):
         _evaluate(preds, actuals)
+
+
+# --- horizon_metrics (WS-C per-horizon error curve) ----------------------------------------
+
+
+def _preds_h(
+    series: list[str],
+    dates: list[str],
+    horizon_steps: list[int],
+    forecast: list[float],
+) -> pd.DataFrame:
+    frame = pd.DataFrame(
+        {
+            SERIES_COLUMN: series,
+            DATE_COLUMN: [d.date() for d in pd.to_datetime(dates)],
+            HORIZON_STEP_COLUMN: horizon_steps,
+            FORECAST_COLUMN: forecast,
+            MODEL_COLUMN: "m",
+        }
+    )
+    for q in QUANTILES:
+        frame[quantile_column(q)] = forecast
+    return frame
+
+
+def _horizon(preds: pd.DataFrame, actuals: pd.DataFrame) -> list[dict[str, float]]:
+    return horizon_metrics(
+        preds, actuals, series_col=SERIES_COL, time_col=TIME_COL, target_col=TARGET_COL
+    )
+
+
+def test_horizon_metrics_one_row_per_step_with_exact_values() -> None:
+    # step 1: forecast 10 vs actual 12 -> mae 2; step 2: perfect -> mae 0.
+    preds = _preds_h(["s", "s"], ["2018-05-18", "2018-05-19"], [1, 2], [10.0, 12.0])
+    actuals = _actuals(["s", "s"], ["2018-05-18", "2018-05-19"], [12.0, 12.0])
+    rows = _horizon(preds, actuals)
+    by_step = {int(row[HORIZON_STEP_COLUMN]): row for row in rows}
+    assert set(by_step) == {1, 2}
+    assert by_step[1]["mae"] == pytest.approx(2.0)
+    assert by_step[1]["n_points"] == 1.0
+    assert by_step[2]["mae"] == 0.0
+
+
+def test_horizon_metrics_sorted_by_step() -> None:
+    # steps supplied out of order; rows come back ascending by horizon_step.
+    preds = _preds_h(
+        ["s", "s", "s"],
+        ["2018-05-20", "2018-05-18", "2018-05-19"],
+        [3, 1, 2],
+        [10.0, 10.0, 10.0],
+    )
+    actuals = _actuals(
+        ["s", "s", "s"], ["2018-05-18", "2018-05-19", "2018-05-20"], [10.0, 10.0, 10.0]
+    )
+    steps = [int(row[HORIZON_STEP_COLUMN]) for row in _horizon(preds, actuals)]
+    assert steps == [1, 2, 3]
+
+
+def test_horizon_metrics_empty_overlap_raises() -> None:
+    preds = _preds_h(["s"], ["2018-05-18"], [1], [10.0])
+    actuals = _actuals(["s"], ["2019-01-01"], [10.0])
+    with pytest.raises(ValueError, match="no overlapping"):
+        _horizon(preds, actuals)

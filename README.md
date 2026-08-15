@@ -45,8 +45,16 @@ single ranking is produced from identical metrics across all models:
   experiment tracking; AutoML and BQML stay custom SDK-wrapper components.
 - **Self-cleaning** — the transient TimesFM endpoint is torn down by a `dsl.ExitHandler` on both
   success and failure, so no serving infra is stranded.
-- Each backend's run is logged as a **Vertex AI Experiment** run, and a final `compare-backends` step
-  emits the ranked comparison artifact (winner by MAE/RMSE).
+- **One shared scorer** ranks every backend over identical backtests: MAE / RMSE / sMAPE / MAPE /
+  quantile (pinball) loss + demand-normalized **pMAE / pRMSE**, plus a per-series breakdown. Each
+  backend's run is logged as a **Vertex AI Experiment** run and the final `compare-backends` step emits
+  the ranked comparison artifact.
+- **Visualization + richer tracking** (post-Stage-5): each backend emits a self-contained interactive
+  **HTML report** (plotly fan chart + residual/bias diagnostics) viewable in the Vertex Pipelines UI,
+  the compare step renders a metric bar chart, and — when `execution.experiment_tensorboard` is set —
+  **per-horizon error curves** (error at forecast day 1…N) are logged to a backing TensorBoard. The
+  AutoML backend additionally surfaces its built-in Vertex `ModelEvaluation` (incl. **RMSLE**) as an
+  `vertex_eval_*` internal-split cross-check — a sanity check, never a ranking row.
 
 See [CODE_STANDARDS.md](./CODE_STANDARDS.md#pipeline-components--gcpc-vs-custom-hybrid-serving) for the
 GCPC-vs-custom component split.
@@ -105,12 +113,13 @@ uv run python scripts/setup_gcp.py --config config/base_config.yaml --dry-run
 ```
 geapTimes/
 ├── config/
-│   └── base_config.yaml              # the YAML experiment definition (validated into typed config)
+│   ├── base_config.yaml              # cheap default experiment definition (AutoML disabled)
+│   └── comparison_config.yaml        # live 3-backend comparison (cloud_pipeline; AutoML on)
 ├── src/geaptimes/                    # the installable package
 │   ├── schemas.py                    # Pydantic v2 models — the typed config contract
 │   ├── naming.py                     # deterministic dataset/table/model/bucket names
 │   ├── constants.py                  # shared constants (resource labels, quantiles, …)
-│   ├── gcp.py                        # GCP client/session helpers
+│   ├── gcp.py                        # GCP provisioning (datasets, buckets, AR, TensorBoard)
 │   ├── data/
 │   │   └── queries.py                # BigQuery prep/train/infer SQL builders
 │   ├── models/                       # the model factory + forecaster backends
@@ -118,12 +127,25 @@ geapTimes/
 │   │   ├── factory.py                # ForecastFactory.from_config -> list[Forecaster]
 │   │   ├── timesfm.py                # TimesFM 2.5 (in-process)
 │   │   ├── bqml.py                   # BigQuery ML ARIMA_PLUS_XREG (server-side SQL)
-│   │   └── automl.py                 # Vertex AutoML Forecasting (managed job; default-off)
-│   ├── experiment/                   # the experiment-tracking + DOE harness
+│   │   └── automl.py                 # Vertex AutoML Forecasting (+ Vertex ModelEvaluation cross-check)
+│   ├── experiment/                   # the experiment-tracking + eval + DOE harness
 │   │   ├── doe.py                    # Design-of-Experiments matrix expansion
-│   │   ├── metrics.py                # point metrics (MAE/RMSE) vs TEST actuals
-│   │   ├── tracking.py               # Vertex AI Experiments + GCS artifact sink
+│   │   ├── metrics.py                # shared eval suite + per-horizon curves vs TEST actuals
+│   │   ├── comparison.py             # rank_backends: single ranking over the shared scorer
+│   │   ├── visualize.py              # plotly fan/residual charts + self-contained HTML
+│   │   ├── tracking.py               # Vertex AI Experiments (+ time-series metrics) + GCS sink
+│   │   ├── overrides.py              # config overrides (enable/disable AutoML, no-cache, …)
+│   │   ├── cli.py                    # run_experiment CLI plumbing
 │   │   └── runner.py                 # run_experiment: DOE × models -> tracked runs
+│   ├── pipelines/                    # Vertex AI Pipelines (KFP) comparison pipeline
+│   │   ├── components.py             # thin @dsl.component shells (delegate to steps.py)
+│   │   ├── steps.py                  # all component logic (train/infer/score/report/compare)
+│   │   ├── pipeline.py               # DAG assembly (hybrid GCPC + custom serving)
+│   │   ├── compile.py                # compile the pipeline template
+│   │   ├── submit.py                 # compile + submit the comparison PipelineJob (CLI)
+│   │   ├── config.py                 # pipeline-side config helpers
+│   │   ├── serving/                  # TimesFM custom serving container app + predictor
+│   │   └── container/                # Dockerfile + cloudbuild.yaml for the runtime image
 │   └── utils/
 │       └── logger.py                 # structured logging
 ├── data_notebooks/                   # demo notebooks (shared `geaptimes` kernel)
